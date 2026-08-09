@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Голосовая диктовка (тумблер): whisper.cpp + pw-record + ydotool.
+# Вызывается кликом по кнопке GNOME Shell extension voice-dictate@vlad.
+# 1-й вызов — старт записи; 2-й — стоп, распознавание и вставка текста в активное окно.
+# Вставка идёт ЧЕРЕЗ БУФЕР ОБМЕНА (wl-copy + Ctrl+V) — корректно работает с кириллицей/Unicode,
+# в отличие от `ydotool type`, который шлёт коды клавиш и калечит не-латиницу.
+set -u
+
+WAV=/tmp/voice-dictate.wav
+PIDF=/tmp/voice-dictate.pid
+LOG=/tmp/voice-dictate.log
+WCLI="$HOME/whisper.cpp/build/bin/whisper-cli"
+MODEL="$HOME/whisper.cpp/models/ggml-large-v3-turbo.bin"
+LANG_CODE=ru
+
+# Последовательность клавиш «вставить» для ydotool (keycode:press/release).
+# Ctrl+V:        29:1 47:1 47:0 29:0   (по умолчанию — GUI-приложения)
+# Ctrl+Shift+V:  29:1 42:1 47:1 47:0 42:0 29:0   (терминалы GNOME)
+PASTE_KEYS="29:1 47:1 47:0 29:0"
+
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}"
+export YDOTOOL_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/.ydotool_socket"
+
+notify() { command -v notify-send >/dev/null && notify-send -t 2500 "🎤 Диктовка" "$1"; }
+
+# --- Идёт ли запись? ---
+if [[ -f "$PIDF" ]] && kill -0 "$(cat "$PIDF")" 2>/dev/null; then
+    # СТОП: финализируем wav и распознаём
+    REC_PID="$(cat "$PIDF")"
+    kill -INT "$REC_PID" 2>/dev/null
+    rm -f "$PIDF"
+    for _ in $(seq 1 30); do kill -0 "$REC_PID" 2>/dev/null || break; sleep 0.1; done
+
+    notify "✍ Распознаю…"
+    if [[ ! -s "$WAV" ]]; then notify "Пустая запись"; exit 0; fi
+
+    text="$("$WCLI" -m "$MODEL" -l "$LANG_CODE" -t 8 -nt -np -f "$WAV" 2>/dev/null)"
+    text="$(printf '%s' "$text" | tr '\n' ' ' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; s/[[:space:]]+/ /g')"
+    printf '%s\n' "$(date '+%F %T')  [$text]" >> "$LOG"   # лог для отладки распознавания
+
+    if [[ -z "$text" ]]; then notify "Ничего не распознано"; exit 0; fi
+
+    # Вставка через буфер обмена
+    printf '%s' "$text" | wl-copy
+    sleep 0.15
+    ydotool key $PASTE_KEYS
+    notify "✅ $text"
+else
+    # СТАРТ: пишем 16 кГц моно (формат для whisper.cpp), переживая выход скрипта
+    rm -f "$WAV"
+    setsid pw-record --rate 16000 --channels 1 --format s16 "$WAV" >/dev/null 2>&1 &
+    echo $! > "$PIDF"
+    notify "🎙 Запись… (тот же хоткей — стоп)"
+fi

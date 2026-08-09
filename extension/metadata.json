@@ -1,0 +1,8 @@
+{
+  "name": "Voice Dictate",
+  "description": "Плавающая кнопка голосового ввода",
+  "uuid": "voice-dictate@vlad",
+  "shell-version": [
+    "50"
+  ]
+}
